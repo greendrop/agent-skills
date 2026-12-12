@@ -139,7 +139,7 @@ url_api = "https://api.github.com/repos/cli/cli/releases/assets/829691011"
 provenance = "github-attestations"
 
 [[tools.ghalint]]
-version = "1.5.6"
+version = "1.6.0"
 backend = "aqua:suzuki-shunsuke/ghalint"
 
 [tools.ghalint."platforms.linux-arm64"]
