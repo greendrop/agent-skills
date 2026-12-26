@@ -1,0 +1,130 @@
+---
+# Renovate の更新 PR を AI エージェント（anthropics/claude-code-action）でレビューし、pass なら auto-merge を有効にする
+#
+# - gha-workflows の composite action（actions/deps-ai-review/prepare・review・finalize）を使う
+#   https://github.com/greendrop/gha-workflows（判定・ラベル・自動マージの仕組みは README を参照）
+# - 判定結果はラベル（deps-ai-review:*）と PR コメントで表す
+# - レビュー対象の PR には Renovate が deps-ai-review:pending を付ける（対象の条件は renovate.json5 で指定する）
+# - ジョブの構成（AI エージェントには書き込み権限を渡さないように分ける）
+#   - prepare: PR の状態を調べ、レビューするかを決める（書き込み権限あり）
+#   - review: AI エージェントがレビューする（読み取り権限だけ）
+#   - finalize: 判定結果をラベル・auto-merge・コメントに反映する（書き込み権限あり）
+# - 必要な設定:
+#   - secrets.CLAUDE_CODE_OAUTH_TOKEN: Claude の OAuth トークン（Pro / Max プランで claude setup-token で発行）
+#   - secrets.GH_APPS_AI_REVIEW_CLIENT_ID / secrets.GH_APPS_AI_REVIEW_PRIVATE_KEY: AI レビュー用の GitHub App（任意）
+#   - vars.DEPS_AI_REVIEW_CLAUDE_MODEL: モデル（任意。未設定なら Claude Code の既定）
+#   - vars.DEPS_AI_REVIEW_AUTO_MERGE: true で AI が approve した PR を自動マージする（既定値: 無効）
+#   - vars.DEPS_AI_REVIEW_MERGE_METHOD: マージ方法（MERGE / SQUASH / REBASE。既定値: MERGE）
+name: deps-ai-review
+
+on:
+  pull_request:
+    types:
+      - opened
+      - reopened
+      - synchronize
+      - labeled
+      - unlabeled
+
+# 途中キャンセルでラベルが中途半端に残るのを防ぐため、PR ごとにキャンセルせずに順番に実行する
+# 待機できる実行はグループごとに 1 つだけで、後から来た実行が待機中の実行をキャンセルする
+# 処理しないラベルのイベント（条件は prepare ジョブの if と同じ）は実行ごとに別のグループにし、待機中のレビューをキャンセルさせない
+concurrency:
+  group: >-
+    deps-ai-review-${{ github.event.pull_request.number }}${{
+      (
+        (github.event.action == 'labeled' &&
+          !(github.event.label.name == 'deps-ai-review:pending' && github.event.sender.login == 'renovate[bot]') &&
+          !contains(fromJSON('["deps-ai-review:retry", "deps-ai-review:pass", "deps-ai-review:manual-merge"]'), github.event.label.name)) ||
+        (github.event.action == 'unlabeled' && github.event.label.name != 'deps-ai-review:manual-merge')
+      ) && format('-ignored-{0}', github.run_id) || ''
+    }}
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    # 処理しないイベントではジョブを起動しない（review・finalize も連動してスキップされ、課金されない）
+    # prepare アクション内の判定（lib.cjs の isRelevantEvent・isTarget）と同じ条件をジョブの if で先に絞る
+    # - Renovate が作った、同じリポジトリのブランチからの PR だけ
+    # - labeled: Renovate が付けた pending、または retry / pass / manual-merge の付与だけ
+    # - unlabeled: manual-merge の削除だけ
+    # - それ以外（opened・reopened・synchronize）はすべて対象
+    if: |-
+      github.event.pull_request.user.login == 'renovate[bot]' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      (
+        (github.event.action != 'labeled' && github.event.action != 'unlabeled') ||
+        (github.event.action == 'labeled' && (
+          (github.event.label.name == 'deps-ai-review:pending' && github.event.sender.login == 'renovate[bot]') ||
+          contains(fromJSON('["deps-ai-review:retry", "deps-ai-review:pass", "deps-ai-review:manual-merge"]'), github.event.label.name)
+        )) ||
+        (github.event.action == 'unlabeled' && github.event.label.name == 'deps-ai-review:manual-merge')
+      )
+    runs-on: ubuntu-slim
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      pull-requests: write
+      issues: write
+    outputs:
+      target: ${{ steps.prepare.outputs.target }}
+      review-needed: ${{ steps.prepare.outputs.review-needed }}
+    steps:
+      # 依存を参照しているコード・パッチの有無を調べるため、リポジトリ全体を取得する
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Prepare review
+        id: prepare
+        uses: greendrop/gha-workflows/actions/deps-ai-review/prepare@ba92f5c1af2372b47d44d1ef6076488afd846c87 # v0.4.0
+        with:
+          app-client-id: ${{ secrets.GH_APPS_AI_REVIEW_CLIENT_ID }}
+          app-private-key: ${{ secrets.GH_APPS_AI_REVIEW_PRIVATE_KEY }}
+
+  review:
+    needs: prepare
+    if: needs.prepare.outputs.review-needed == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    # AI エージェントには読み取り権限だけを渡す（プロンプトインジェクションでコメント・コミット・ラベル操作をさせない）
+    permissions:
+      contents: read
+      pull-requests: read
+      issues: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Review with AI agent
+        uses: greendrop/gha-workflows/actions/deps-ai-review/review@ba92f5c1af2372b47d44d1ef6076488afd846c87 # v0.4.0
+        with:
+          claude-code-oauth-token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          dependencies-installed: false
+          instructions: AI エージェント向けスキル（SKILL.md）を管理・配布するリポジトリです。依存は GitHub Actions と mise で管理する CLI ツール（gh・yq・lint ツールなど）で、main へのマージで gh skill publish によりスキルが公開されます。scripts と .github/workflows も依存の使用箇所として確認してください
+          claude-model: ${{ vars.DEPS_AI_REVIEW_CLAUDE_MODEL }}
+
+  finalize:
+    needs:
+      - prepare
+      - review
+    # prepare・review が失敗・キャンセルされても実行し、error を反映する（pending のまま PR が塞がれた状態で残らないようにする）
+    if: always() && needs.prepare.outputs.target == 'true'
+    runs-on: ubuntu-slim
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      pull-requests: write
+      issues: write
+    steps:
+      - name: Apply verdict
+        uses: greendrop/gha-workflows/actions/deps-ai-review/finalize@ba92f5c1af2372b47d44d1ef6076488afd846c87 # v0.4.0
+        with:
+          review-result: ${{ needs.review.result }}
+          app-client-id: ${{ secrets.GH_APPS_AI_REVIEW_CLIENT_ID }}
+          app-private-key: ${{ secrets.GH_APPS_AI_REVIEW_PRIVATE_KEY }}
+          auto-merge: ${{ vars.DEPS_AI_REVIEW_AUTO_MERGE }}
+          merge-method: ${{ vars.DEPS_AI_REVIEW_MERGE_METHOD || 'MERGE' }}
