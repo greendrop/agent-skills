@@ -78,7 +78,7 @@ jobs:
 
       - name: Prepare review
         id: prepare
-        uses: greendrop/gha-workflows/actions/deps-ai-review/prepare@ba92f5c1af2372b47d44d1ef6076488afd846c87 # v0.4.0
+        uses: greendrop/gha-workflows/actions/deps-ai-review/prepare@2ce0d18aa018237e44c862d249121dd3e5ddc77c # v0.5.0
         with:
           app-client-id: ${{ secrets.GH_APPS_AI_REVIEW_CLIENT_ID }}
           app-private-key: ${{ secrets.GH_APPS_AI_REVIEW_PRIVATE_KEY }}
@@ -100,7 +100,7 @@ jobs:
           persist-credentials: false
 
       - name: Review with AI agent
-        uses: greendrop/gha-workflows/actions/deps-ai-review/review@ba92f5c1af2372b47d44d1ef6076488afd846c87 # v0.4.0
+        uses: greendrop/gha-workflows/actions/deps-ai-review/review@2ce0d18aa018237e44c862d249121dd3e5ddc77c # v0.5.0
         with:
           claude-code-oauth-token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           dependencies-installed: false
@@ -121,7 +121,7 @@ jobs:
       issues: write
     steps:
       - name: Apply verdict
-        uses: greendrop/gha-workflows/actions/deps-ai-review/finalize@ba92f5c1af2372b47d44d1ef6076488afd846c87 # v0.4.0
+        uses: greendrop/gha-workflows/actions/deps-ai-review/finalize@2ce0d18aa018237e44c862d249121dd3e5ddc77c # v0.5.0
         with:
           review-result: ${{ needs.review.result }}
           app-client-id: ${{ secrets.GH_APPS_AI_REVIEW_CLIENT_ID }}
